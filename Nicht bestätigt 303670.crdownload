@@ -1,0 +1,50 @@
+/* N&M Pro Trades – Service Worker
+   Hat zwei Aufgaben:
+   1. Auf Android und dem iPhone kann nur ein Service Worker Benachrichtigungen anzeigen –
+      der normale Notification-Konstruktor wird dort von den Browsern nicht unterstützt.
+   2. Hält die App-Shell offline verfügbar (im Speicher des Geräts).
+   Die Kurse und Signale werden im Gerät berechnet; dieser Worker sendet nichts an einen
+   Server und kann beim geschlossenen Fenster nichts nachrechnen.
+   Wichtig: Die Seite selbst kommt immer zuerst aus dem Netz (sonst würden Updates nie
+   ankommen); der Cache greift nur, wenn das Netz nicht erreichbar ist. */
+const CACHE = 'nm-pro-trades-v2';
+
+self.addEventListener('install', e => {
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(['./', './index.html'])).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', e => {
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+    .then(() => self.clients.claim()));
+});
+self.addEventListener('fetch', e => {
+  const url = new URL(e.request.url);
+  if(e.request.method !== 'GET' || url.origin !== self.location.origin) return;
+  const isShell = e.request.mode === 'navigate' || /\/index\.html$|\/sw\.js$|\/$/.test(url.pathname);
+  if(isShell){
+    // Netz zuerst: so bekommt die App Updates sofort mit; offline greift der Speicher
+    e.respondWith(
+      fetch(e.request).then(resp => {
+        const copy = resp.clone();
+        caches.open(CACHE).then(c => c.put(e.request, copy)).catch(() => {});
+        return resp;
+      }).catch(() => caches.match(e.request).then(hit => hit || caches.match('./index.html')))
+    );
+    return;
+  }
+  // Symbol-Daten und Sonstiges: erst aus dem eigenen Speicher, sonst aus dem Netz und dann speichern
+  e.respondWith(
+    caches.match(e.request).then(hit => hit || fetch(e.request).then(resp => {
+      const copy = resp.clone();
+      caches.open(CACHE).then(c => c.put(e.request, copy)).catch(() => {});
+      return resp;
+    }))
+  );
+});
+/* Benachrichtigung antippen -> App in den Vordergrund holen */
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+    for(const c of list) if('focus' in c) return c.focus();
+    return self.clients.openWindow('./');
+  }));
+});
